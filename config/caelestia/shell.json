@@ -1,0 +1,61 @@
+{
+    "background": {
+        "desktopClock": {
+            "enabled": true,
+            "position": "bottom-right",
+            "background": {
+                "enabled": true,
+                "opacity": 0.6,
+                "blur": true
+            },
+            "shadow": {
+                "enabled": true
+            }
+        },
+        "visualiser": {
+            "enabled": true,
+            "blur": true,
+            "autoHide": true
+        }
+    },
+    "services": {
+        "audioIncrement": 0.01,
+        "weatherLocation": "{{LAT}},{{LON}}"
+    },
+    "general": {
+        "idle": {
+            "timeouts": [
+                {
+                    "timeout": 600,
+                    "idleAction": "lock"
+                },
+                {
+                    "timeout": 900,
+                    "idleAction": "dpms off",
+                    "returnAction": "dpms on"
+                },
+                {
+                    "timeout": 1800,
+                    "idleAction": [
+                        "suspendThenHibernate"
+                    ]
+                }
+            ]
+        },
+        "showOverFullscreen": true
+    },
+    "lock": {
+        "useWallpaper": true
+    },
+    "launcher": {
+        "favouriteApps": [
+            "org.kde.dolphin",
+            "foot",
+            "firefox",
+            "google-chrome",
+            "brave-browser",
+            "steam",
+            "com.heroicgameslauncher.hgl"
+        ]
+    }
+}
