@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Clipboard history picker for Hyprland (Super+V), replacing `caelestia clipboard`.
+# Same fuzzel list, plus:
+#   - Shift+Delete removes the highlighted entry and the list stays open
+#   - a "Clear clipboard history" entry at the bottom (asks before wiping)
+
+CLEAR="󰃢  Clear clipboard history"
+index=0
+
+while :; do
+    list=$({ cliphist list; printf '%s\n' "$CLEAR"; })
+    chosen=$(printf '%s\n' "$list" |
+        fuzzel --dmenu --select-index="$index" \
+            --placeholder="Search clipboard  ·  Shift+Del removes item" \
+            --override=key-bindings.expunge=none \
+            --override=key-bindings.custom-1=Shift+Delete)
+    code=$?
+
+    if [ "$code" -eq 10 ]; then
+        # Shift+Delete: remove that entry (not the "clear" line), then reopen
+        # with the highlight on the same row.
+        if [ -n "$chosen" ] && [ "$chosen" != "$CLEAR" ]; then
+            row=$(printf '%s\n' "$list" | grep -nxF -- "$chosen" | head -1 | cut -d: -f1)
+            printf '%s\n' "$chosen" | cliphist delete
+            index=$(( ${row:-1} - 1 ))
+        fi
+        continue
+    fi
+
+    [ "$code" -eq 0 ] && [ -n "$chosen" ] || exit 0
+    break
+done
+
+if [ "$chosen" = "$CLEAR" ]; then
+    answer=$(printf '%s\n' "No, keep it" "Yes, clear everything" |
+        fuzzel --dmenu --lines=2 --prompt="Clear all? " --placeholder="") || exit 0
+    if [ "$answer" = "Yes, clear everything" ]; then
+        cliphist wipe
+        wl-copy --clear
+        command -v notify-send >/dev/null &&
+            notify-send -a Clipboard -i edit-clear "Clipboard cleared" "History and current clipboard emptied."
+    fi
+    exit 0
+fi
+
+printf '%s' "$chosen" | cliphist decode | wl-copy
