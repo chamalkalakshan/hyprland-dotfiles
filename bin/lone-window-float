@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""Float a window that is alone on its workspace; tile it again when another
+window joins.
+
+- A window that is the only one on a normal workspace becomes floating,
+  centred, at a smaller size (terminals smaller than other apps).
+- When a second window appears on that workspace (or it is moved to one),
+  the floated window goes back to normal tiling.
+- Left alone: fullscreen windows, games (steam_app_*, gamescope), windows that
+  were already floating (dialogs, pickers, ...), special workspaces, and any
+  window you tile or float yourself afterwards (it is then never touched again).
+
+Started by ~/.config/caelestia/hypr-user.lua at Hyprland start. Listens to
+Hyprland's event socket; exits when Hyprland exits.
+Log: journal / stderr only on errors.  Off: remove the line in hypr-user.lua
+and `pkill -f lone-window-float`.
+"""
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+TERMINALS = {"foot", "footclient", "kitty", "alacritty", "org.kde.konsole",
+             "com.mitchellh.ghostty", "org.wezfurlong.wezterm"}
+TERMINAL_SIZE = (1400, 900)     # px, capped to 60% x 70% of the monitor
+OTHER_SIZE = (2200, 1240)       # px, capped to 75% x 88% of the monitor
+SKIP_CLASS = re.compile(r"^(steam_app_\d+|gamescope|steam)$", re.I)
+
+managed = set()     # addresses we floated ("0x...")
+optout = set()      # addresses the user changed by hand -> never touch again
+expected = {}       # address -> floating state we just asked for
+lock = threading.Lock()
+
+
+def hyprctl(*args):
+    return subprocess.run(["hyprctl", *args], capture_output=True, text=True).stdout
+
+
+def dispatch(lua):
+    hyprctl("dispatch", lua)
+
+
+def norm(addr):
+    addr = addr.strip()
+    return addr if addr.startswith("0x") else "0x" + addr
+
+
+def evaluate():
+    with lock:
+        try:
+            clients = json.loads(hyprctl("-j", "clients"))
+            monitors = {m["id"]: m for m in json.loads(hyprctl("-j", "monitors"))}
+        except (json.JSONDecodeError, KeyError):
+            return
+        alive = {c["address"] for c in clients}
+        managed.intersection_update(alive)
+        optout.intersection_update(alive)
+        for a in list(expected):
+            if a not in alive:
+                del expected[a]
+
+        by_ws = {}
+        for c in clients:
+            if not c.get("mapped") or c.get("hidden") or c["workspace"]["id"] <= 0:
+                continue
+            by_ws.setdefault(c["workspace"]["id"], []).append(c)
+
+        for wins in by_ws.values():
+            if len(wins) == 1:
+                c = wins[0]
+                a = c["address"]
+                if (a in managed or a in optout or c["floating"] or c["fullscreen"]
+                        or SKIP_CLASS.match(c["class"] or "")):
+                    continue
+                mon = monitors.get(c["monitor"])
+                if not mon:
+                    continue
+                scale = mon.get("scale") or 1
+                mw, mh = mon["width"] / scale, mon["height"] / scale
+                term = (c["class"] or "").lower() in TERMINALS
+                w, h = TERMINAL_SIZE if term else OTHER_SIZE
+                fw, fh = (0.6, 0.7) if term else (0.75, 0.88)
+                w, h = int(min(w, mw * fw)), int(min(h, mh * fh))
+                managed.add(a)
+                expected[a] = True
+                dispatch(f'hl.dsp.window.float({{ action = "enable", window = "address:{a}" }})')
+                dispatch(f'hl.dsp.window.resize({{ x = {w}, y = {h}, relative = false, window = "address:{a}" }})')
+                dispatch(f'hl.dsp.window.center({{ window = "address:{a}" }})')
+            else:
+                for c in wins:
+                    a = c["address"]
+                    if a in managed and c["floating"] and not c["fullscreen"]:
+                        managed.discard(a)
+                        expected[a] = False
+                        dispatch(f'hl.dsp.window.float({{ action = "disable", window = "address:{a}" }})')
+
+
+def on_floating_change(data):
+    # "changefloatingmode>>ADDR,0|1"
+    try:
+        addr, state = data.rsplit(",", 1)
+    except ValueError:
+        return
+    a, floating = norm(addr), state.strip() == "1"
+    with lock:
+        if a in expected and expected[a] == floating:
+            del expected[a]          # our own change
+            return
+        if a in managed and not floating:
+            managed.discard(a)       # user tiled it by hand
+            optout.add(a)
+        elif a not in managed:
+            optout.add(a)            # user floated / tiled something themselves
+
+
+def main():
+    sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
+    run = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+    if not sig:
+        sys.exit("lone-window-float: not running under Hyprland")
+    path = f"{run}/hypr/{sig}/.socket2.sock"
+
+    pending = threading.Event()
+
+    def worker():
+        while True:
+            pending.wait()
+            time.sleep(0.08)         # let a burst of events settle
+            pending.clear()
+            evaluate()
+
+    threading.Thread(target=worker, daemon=True).start()
+    pending.set()                    # handle what is already open
+
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.connect(path)
+    buf = b""
+    while True:
+        chunk = s.recv(4096)
+        if not chunk:
+            break                    # Hyprland exited
+        buf += chunk
+        *lines, buf = buf.split(b"\n")
+        for line in lines:
+            ev, _, data = line.decode(errors="replace").partition(">>")
+            if ev == "changefloatingmode":
+                on_floating_change(data)
+            elif ev in ("openwindow", "closewindow", "movewindow", "movewindowv2",
+                        "fullscreen", "workspace", "workspacev2", "createworkspace",
+                        "destroyworkspace"):
+                pending.set()
+
+
+if __name__ == "__main__":
+    main()
